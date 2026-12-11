@@ -59,6 +59,12 @@ static const char sql_first[] =
 static const char sql_field[] =
     "select ?1 -> ?2 ->> ?3";
 
+static const char sql_pictured[] =
+    "select json_group_array(json(value)) from (select json_object('type', 'text', 'text', ?1) as value union all select value from json_each(?2))";
+
+static const char sql_more[] =
+    "select json_group_array(json(value)) from (select value from json_each(?1) union all select value from json_each(?2))";
+
 static const char sql_image[] =
     "select json_array(json_object('type', 'image', 'source', json_object('type', 'base64', 'media_type', ?1, 'data', ?2)))";
 
@@ -146,9 +152,9 @@ static const char sql_row[] =
     "select printf('select nullif(json_group_array(json_object(%s)), ''[]'') from \"%w\" where \"key\" = ?1',"
     /* a text column holding a json object or array goes in as json, not as a
        string of escaped json: a seed record is read, and its quotes cost tokens */
-    " group_concat(printf('%Q, case typeof(\"%w\") when ''blob'' then cast(\"%w\" as text)"
+    " group_concat(printf('%Q, case typeof(\"%w\") when ''blob'' then iif(hex(substr(\"%w\", 1, 3)) in (''FFD8FF'', ''89504E''), ''[image]'', cast(\"%w\" as text))"
     " when ''text'' then iif(json_valid(\"%w\") and json_type(\"%w\") in (''object'', ''array''), json(\"%w\"), \"%w\")"
-    " else \"%w\" end', name, name, name, name, name, name, name, name)), ?1)"
+    " else \"%w\" end', name, name, name, name, name, name, name, name, name)), ?1)"
     " from pragma_table_info(?1)";
 
 static const char sql_schema[] =

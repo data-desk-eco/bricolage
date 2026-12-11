@@ -640,6 +640,30 @@ static int unlink_cb(const char *path, const struct stat *st, int flag, struct F
     return remove(path);
 }
 
+static char *pictures(const char *source, const char *key)
+{
+    char *sql = sqlite3_mprintf("select * from \"%w\" where \"key\" = ?1", source), *out = NULL;
+    sqlite3_stmt *s;
+    if (!sqlite3_prepare_v2(L, sql, -1, &s, NULL)) {
+        sqlite3_bind_text(s, 1, key, -1, SQLITE_STATIC);
+        for (int i = 0, n = sqlite3_step(s) == SQLITE_ROW ? sqlite3_column_count(s) : 0; i < n; i++) {
+            const unsigned char *b = sqlite3_column_blob(s, i);
+            int len = sqlite3_column_bytes(s, i);
+            const char *mime = sqlite3_column_type(s, i) != SQLITE_BLOB || len < 4 ? NULL
+                : !memcmp(b, "\x89PNG", 4) ? "image/png" : !memcmp(b, "\xff\xd8\xff", 3) ? "image/jpeg" : NULL;
+            if (!mime) continue;
+            char *data = base64(b, len), *one = q(NULL, sql_image, mime, data), *all = q(NULL, sql_more, out, one);
+            sqlite3_free(data);
+            sqlite3_free(one);
+            sqlite3_free(out);
+            out = all;
+        }
+    }
+    sqlite3_finalize(s);
+    sqlite3_free(sql);
+    return out;
+}
+
 static char *attempt(const char *target, const char *brief, const char *key, const char *shell)
 {
     Attempt a = { target, brief, key, shell };
@@ -653,6 +677,7 @@ static char *attempt(const char *target, const char *brief, const char *key, con
     char *closed = q(NULL, a.row, a.key), *source = q(NULL, sql_source, a.target);
     char *row = source ? q(NULL, sql_row, source) : NULL, *given = row ? q(NULL, row, a.key) : NULL;
     a.first = q(NULL, sql_first, a.key, given);
+    char *pics = source ? pictures(source, a.key) : NULL;
     int bad = 0;
     char *context = q(NULL, sql_context, a.target), *texts = context ? q(&bad, context, a.key) : NULL;
     char *prior = q(NULL, sql_prior, texts);
@@ -689,7 +714,7 @@ static char *attempt(const char *target, const char *brief, const char *key, con
     if (!rc && bad) sqlite3_free(logrow(&a, "error", NULL, sqlite3_errmsg(L), NULL));
     if (!rc) rc = a.done || settled(&a);
     if (!rc) {
-        char *quoted = q(NULL, sql_quote, a.first);
+        char *quoted = pics ? q(NULL, sql_pictured, a.first, pics) : q(NULL, sql_quote, a.first);
         char *messages = q(NULL, sql_message, prior, "user", quoted);
         sqlite3_free(quoted);
         if (atoi(env("BRIC_WARM", "0")) && strcmp(prior, "[]")) {
@@ -708,6 +733,7 @@ static char *attempt(const char *target, const char *brief, const char *key, con
     }
     sqlite3_free(system);
     sqlite3_free(prior);
+    sqlite3_free(pics);
     char *kind = a.done ? q(NULL, sql_kind, a.target, a.key, a.attempt) : closed ? sqlite3_mprintf("close") : NULL;
     sqlite3_free(closed);
     sqlite3_free(a.first);

@@ -14,7 +14,9 @@ def keyof(message):
 
 
 def first(req):
-    return keyof([m['content'] for m in req['messages'] if isinstance(m['content'], str)][-1])
+    m = req['messages']
+    c = m[next((i for i, x in enumerate(m) if x['role'] == 'assistant'), len(m)) - 1]['content']
+    return keyof(c if isinstance(c, str) else c[0]['text'])
 
 
 def sh(id, script):
@@ -43,7 +45,7 @@ class H(BaseHTTPRequestHandler):
         turn -= key == 'bolt' and turn > 0
         if paused:
             assert req['messages'][-1]['content'][0]['type'] == 'server_tool_use', req['messages'][-1]
-        blocks = [c.get('content', c.get('text')) for m in req['messages'] if m['role'] == 'user' and isinstance(m['content'], list) for c in m['content']]
+        blocks = [c.get('content', c.get('text')) for m in req['messages'] if m['role'] == 'user' and isinstance(m['content'], list) for c in m['content'] if c['type'] != 'image']
         results = [b[0]['text'] if isinstance(b, list) else b for b in blocks]
         last = results[-1] if results else ''
         md = any(QUOTE in r for r in results)
@@ -267,10 +269,10 @@ def main():
     os.environ.update(BRIC_AUTO='0', BRIC_WORKERS='1')
     db = 'test/out2.db'
     load = '.load ./ext/bric'
-    r = sqlite(load, 'create table item (key text primary key);', 'create table found (key text primary key);',
-               "create trigger more after insert on found when new.key = 'a' begin insert into item values ('a2'); end;",
+    r = sqlite(load, 'create table item (key text primary key, shot blob);', 'create table found (key text primary key);',
+               "create trigger more after insert on found when new.key = 'a' begin insert into item (key) values ('a2'); end;",
                "insert into bric_job (source, target, brief) values ('item', 'found', 'quick: find each item.');",
-               "insert into item values ('a'), ('b'), ('c'), ('d'), ('never');", db=db)
+               "insert into item (key) values ('b'), ('c'), ('d'), ('never');", "insert into item values ('a', x'%s');" % PNG.hex(), db=db)
     r = sqlite(load, '.system sleep 1', 'select count(*) from bric_log;', 'select group_concat(state) from bric_status;', db=db)
     assert r.stdout == '0\npending,pending,pending,pending,pending\n', r.stdout
     # bric_process runs every key, a2 too, inserted by a's row, with up to n
@@ -287,11 +289,13 @@ def main():
                "select max(n) from (select sum(iif(kind = 'open', 1, -1)) over (order by seq) as n from bric_log where kind in ('open', 'close', 'error'));",
                "select count(*) from bric_log where key = 'never' and kind = 'error';", db=db)
     assert r.stdout == 'a done, a2 done, b done, c done, d done, never failed\n3\n3\n', r.stdout
+    c = next(c for c in H.calls if not isinstance(c['messages'][0]['content'], str))['messages'][0]['content']
+    assert c[0]['text'] == '{"key":"a","shot":"[image]"}' and c[1]['source'] == {'type': 'base64', 'media_type': 'image/png', 'data': PNG64}, c
     # SIGTERM, to bric_process alone or to its group as systemd sends it,
     # stops its workers: each attempt is a stop, not an error, its key is
     # pending, and it runs on the next call
     H.hold = True
-    r = sqlite("delete from item where key = 'never'; insert into item values ('slow1'), ('slow2');", db=db)
+    r = sqlite("delete from item where key = 'never'; insert into item (key) values ('slow1'), ('slow2');", db=db)
     for i, kill in enumerate([os.kill, os.killpg]):
         p = subprocess.Popen(process + ['select bric_process(2)'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         wait("select count(*) from bric_log where key like 'slow%' and kind = 'open';", '%d\n' % (2 * i + 2), db=db)
