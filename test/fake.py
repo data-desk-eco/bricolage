@@ -13,6 +13,10 @@ def keyof(message):
     return json.loads(message)['key'] if message.startswith('{') else message
 
 
+def first(req):
+    return keyof([m['content'] for m in req['messages'] if isinstance(m['content'], str)][-1])
+
+
 def sh(id, script):
     return {'type': 'tool_use', 'id': id, 'name': 'sh', 'input': {'command': script}}
 
@@ -32,7 +36,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers['content-length'])))
         H.calls.append(req)
-        key = keyof(req['messages'][0]['content'])
+        key = first(req)
         paused = key == 'bolt' and req['messages'][-1]['role'] == 'assistant'
         turn = sum(m['role'] == 'assistant' for m in req['messages'])
         turn -= key == 'bolt' and turn > 0
@@ -193,7 +197,7 @@ def main():
 
     os.environ['BRIC_WORKERS'] = '1'
     r = sqlite(".load ./ext/bric",
-               "insert into bric_job (source, target, brief, model, params, skills) values ('company', 'results', 'Resolve each operator to its parent.', 'cheap', '{\"thinking\": {\"type\": \"disabled\"}}', 'test/skills/*');",
+               "insert into bric_job (source, target, brief, model, params, skills, context) values ('company', 'results', 'Resolve each operator to its parent.', 'cheap', '{\"thinking\": {\"type\": \"disabled\"}}', 'test/skills/*', 'select json_array(''near '' || ?1, ''far'')');",
                "begin; insert into company (key) values ('undo'); rollback;",
                "begin; insert into company (key) values ('dyn'), ('dyn2');", ".system sleep 1", "commit;",
                "select count(*) from bric_log where key = 'dyn';")
@@ -210,11 +214,12 @@ def main():
     # one slot: the second key is spawned by the first's exit, not left waiting for it
     r = sqlite("select group_concat(kind) from (select kind from bric_log where key like 'dyn%' and kind in ('open', 'close') order by seq);")
     assert r.stdout == 'open,close,open,close\n', r.stdout
-    assert {(c['model'], c.get('thinking', {}).get('type')) for c in H.calls if keyof(c['messages'][0]['content']).startswith('dyn')} == {('cheap', 'disabled')}, H.calls[-1]
+    assert {(c['model'], c.get('thinking', {}).get('type')) for c in H.calls if first(c).startswith('dyn')} == {('cheap', 'disabled')}, H.calls[-1]
     r = sqlite("select detail ->> 'model', detail -> 'params' from bric_log where key = 'dyn' and kind = 'open';")
     assert r.stdout == 'cheap|{"thinking":{"type":"disabled"}}\n', r.stdout
-    r = sqlite("select messages ->> '$[0].content' from bric_transcript where key = 'dyn';")
-    assert r.stdout == '{"key":"dyn","parent":null,"source":null}\n', r.stdout
+    r = sqlite("select messages ->> '$[0].content', messages ->> '$[1].content', messages ->> '$[2].content' from bric_transcript where key = 'dyn';")
+    assert r.stdout == 'near dyn|far|{"key":"dyn","parent":null,"source":null}\n', r.stdout
+    assert {tuple(m['content'] for m in c['messages'][:2]) for c in H.calls if first(c) == 'dyn'} == {('near dyn', 'far')}
     r = sqlite("select detail ->> 'system' like '%skills are what has already been worked out%- echo: says hello (`cat %/echo/SKILL.md`)' from bric_log where key = 'dyn' and kind = 'open';")
     assert r.stdout == '1\n', r.stdout
 

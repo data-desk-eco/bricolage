@@ -505,6 +505,7 @@ static void schema(void)
     sqlite3_exec(L, "alter table bric_job add column model text", NULL, NULL, NULL);
     sqlite3_exec(L, "alter table bric_job add column params text", NULL, NULL, NULL);
     sqlite3_exec(L, "alter table bric_job add column skills text", NULL, NULL, NULL);
+    sqlite3_exec(L, "alter table bric_job add column context text", NULL, NULL, NULL);
     char *status = q(NULL, sql_status, STATE, env("BRIC_ATTEMPTS", "3"));
     sqlite3_exec(L, status, NULL, NULL, NULL);
     sqlite3_free(status);
@@ -652,6 +653,10 @@ static char *attempt(const char *target, const char *brief, const char *key, con
     char *closed = q(NULL, a.row, a.key), *source = q(NULL, sql_source, a.target);
     char *row = source ? q(NULL, sql_row, source) : NULL, *given = row ? q(NULL, row, a.key) : NULL;
     a.first = q(NULL, sql_first, a.key, given);
+    char *context = q(NULL, sql_context, a.target), *texts = context ? q(NULL, context, a.key) : NULL;
+    char *prior = q(NULL, sql_prior, texts);
+    sqlite3_free(context);
+    sqlite3_free(texts);
     sqlite3_free(source);
     sqlite3_free(row);
     sqlite3_free(given);
@@ -674,7 +679,7 @@ static char *attempt(const char *target, const char *brief, const char *key, con
     snprintf(self, sizeof self, "%d", getpid());
     if (a.dir && !closed) {
         q(NULL, "begin immediate");
-        q(NULL, sql_open, a.target, a.key, a.attempt, system, env("BRIC_WORKERS", "4"), self, a.tools, a.shell, env("BRIC_MODEL", ""), env("BRIC_PARAMS", "{}"), a.first);
+        q(NULL, sql_open, a.target, a.key, a.attempt, system, env("BRIC_WORKERS", "4"), self, a.tools, a.shell, env("BRIC_MODEL", ""), env("BRIC_PARAMS", "{}"), a.first, prior);
         char *opened = q(NULL, "select changes()");
         q(NULL, "commit");
         rc = !atoi(opened ? opened : "0");
@@ -683,7 +688,7 @@ static char *attempt(const char *target, const char *brief, const char *key, con
     if (!rc) rc = a.done || settled(&a);
     if (!rc) {
         char *quoted = q(NULL, sql_quote, a.first);
-        char *messages = q(NULL, sql_message, "[]", "user", quoted);
+        char *messages = q(NULL, sql_message, prior, "user", quoted);
         sqlite3_free(quoted);
         a.turns = atoi(env("BRIC_TURNS", "40"));
         for (a.turn = 1; a.turn <= a.turns && !a.done; a.turn++) turn(&a, system, &messages);
@@ -691,6 +696,7 @@ static char *attempt(const char *target, const char *brief, const char *key, con
         sqlite3_free(messages);
     }
     sqlite3_free(system);
+    sqlite3_free(prior);
     char *kind = a.done ? q(NULL, sql_kind, a.target, a.key, a.attempt) : closed ? sqlite3_mprintf("close") : NULL;
     sqlite3_free(closed);
     sqlite3_free(a.first);

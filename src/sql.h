@@ -24,6 +24,12 @@ static const char sql_nearest[] =
     " where rowid in (" FETCHED ") order by rank limit 1),"
     " (select url from bric_fetch where rowid = ?1)";
 
+static const char sql_context[] =
+    "select context from bric_job where target = ?1";
+
+static const char sql_prior[] =
+    "select json_group_array(json_object('role', 'user', 'content', value)) from json_each(?1)";
+
 static const char sql_count[] =
     "select count(*) from json_each(?1)";
 
@@ -90,7 +96,7 @@ static const char sql_nudge[] =
 
 static const char sql_open[] =
     "insert or ignore into bric_log (job, key, attempt, turn, kind, detail)"
-    " select ?1, ?2, ?3, 0, 'open', json_object('system', ?4, 'message', ?11, 'pid', ?6, 'tools', json(?7), 'shell', ?8, 'model', ?9, 'params', json(?10))"
+    " select ?1, ?2, ?3, 0, 'open', json_object('system', ?4, 'message', ?11, 'pid', ?6, 'tools', json(?7), 'shell', ?8, 'model', ?9, 'params', json(?10), 'context', json(?12))"
     " where cast(?5 as integer) > (" SQL_LIVE ")";
 
 /* a job's keys as the scheduler sees them, formatted with target,
@@ -153,7 +159,8 @@ static const char sql_schema[] =
     " shell  text,"
     " model  text,"
     " params text,"
-    " skills text"
+    " skills text,"
+    " context text"
     ");"
     " "
     " create table if not exists bric_log ("
@@ -217,6 +224,9 @@ static const char sql_schema[] =
     " from ("
     " select job, key, attempt, seq, json_object('role', 'user', 'content', coalesce(detail ->> 'message', key)) as message"
     " from bric_log where kind = 'open'"
+    " union all"
+    " select job, l.key, attempt, seq - 1.0 / (2 + c.key), c.value"
+    " from bric_log as l, json_each(detail, '$.context') as c where kind = 'open'"
     " union all"
     " select job, key, attempt, seq, json_object('role', 'assistant', 'content', json(detail))"
     " from bric_log where kind = 'reply'"
