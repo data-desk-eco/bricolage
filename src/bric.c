@@ -729,6 +729,34 @@ static char *attempt(const char *target, const char *brief, const char *key, con
 
 static int dispatch(void);
 
+static void warm(sqlite3_context *ctx, int argc, sqlite3_value **argv)
+{
+    (void)argc;
+    const char *target = (const char *)sqlite3_value_text(argv[0]);
+    sqlite3_stmt *j;
+    char *ddl = q(NULL, sql_ddl, target), *dir = sqlite3_mprintf("%s/bric.%d.XXXXXX", env("TMPDIR", "/tmp"), getpid());
+    if (!ddl || sqlite3_prepare_v2(L, sql_warmed, -1, &j, NULL)) return sqlite3_result_error(ctx, "bric_warm: no such table", -1);
+    sqlite3_bind_text(j, 1, target, -1, SQLITE_STATIC);
+    sqlite3_bind_text(j, 2, env("BRIC_MODEL", ""), -1, SQLITE_STATIC);
+    if (sqlite3_step(j) != SQLITE_ROW || !mkdtemp(dir)) {
+        sqlite3_finalize(j);
+        return sqlite3_result_error(ctx, "bric_warm: no such job", -1);
+    }
+    if (sqlite3_column_text(j, 1)) setenv("BRIC_SKILLS", (const char *)sqlite3_column_text(j, 1), 1);
+    scratch(dir);
+    char *index = skills(dir), *system = sqlite3_mprintf("%s\n\n%s%s", sqlite3_column_text(j, 0), ddl, index);
+    char *sh = q(NULL, sql_sh_tool, target), *tools = q(NULL, sql_push, "[]", sh);
+    char *prior = q(NULL, sql_prior, (const char *)sqlite3_value_text(argv[1]));
+    char *body = q(NULL, sql_warm, (const char *)sqlite3_column_text(j, 2), system, tools, prior), *err = NULL;
+    char *reply = infer(body, "0", &err);
+    if (reply) sqlite3_result_text(ctx, q(NULL, sql_usage, reply), -1, sqlite3_free);
+    else sqlite3_result_error(ctx, err ? err : "bric_warm: no reply", -1);
+    nftw(dir, unlink_cb, 16, FTW_DEPTH | FTW_PHYS);
+    sqlite3_finalize(j);
+    char *used[] = { ddl, dir, index, system, sh, tools, prior, body, err, reply };
+    for (size_t i = 0; i < sizeof used / sizeof *used; i++) sqlite3_free(used[i]);
+}
+
 static const char *shell_arg(int argc, sqlite3_value **argv)
 {
     return argc > 3 && sqlite3_value_type(argv[3]) != SQLITE_NULL ? (const char *)sqlite3_value_text(argv[3]) : env("BRIC_SHELL", "sh");
@@ -932,6 +960,7 @@ int sqlite3_bric_init(sqlite3 *db, char **err, const sqlite3_api_routines *api)
     sqlite3_create_function(db, "cites", 2, SQLITE_UTF8 | SQLITE_INNOCUOUS, NULL, cites, NULL, NULL);
     sqlite3_create_function(db, "run", 3, SQLITE_UTF8 | SQLITE_DIRECTONLY, NULL, run, NULL, NULL);
     sqlite3_create_function(db, "run", 4, SQLITE_UTF8 | SQLITE_DIRECTONLY, NULL, run, NULL, NULL);
+    sqlite3_create_function(db, "bric_warm", 2, SQLITE_UTF8 | SQLITE_DIRECTONLY, NULL, warm, NULL, NULL);
     sqlite3_create_function(db, "bric_process", 1, SQLITE_UTF8 | SQLITE_DIRECTONLY, NULL, process, NULL, NULL);
     if (!getenv("BRIC_WORKER")) dispatch();
     return SQLITE_OK;

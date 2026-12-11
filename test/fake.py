@@ -225,6 +225,10 @@ def main():
     r = sqlite("select group_concat(usage ->> 'input') from bric_log where kind = 'warm';")
     assert r.stdout == '7,7\n', r.stdout
     del os.environ['BRIC_WARM']
+    r = sqlite(".load ./ext/bric", "select bric_warm('results', json_array('a', 'b', 'c')) ->> 'input';")
+    assert r.stdout == '7\n', (r.stdout, r.stderr)
+    assert [m['content'] for m in H.calls[-1]['messages']] == ['a', 'b', 'c'] and H.calls[-1]['model'] == 'cheap'
+    assert H.calls[-1]['system'] == next(c['system'] for c in H.calls if first(c) == 'dyn')
     r = sqlite("select detail ->> 'system' like '%skills are what has already been worked out%- echo: says hello (`cat %/echo/SKILL.md`)' from bric_log where key = 'dyn' and kind = 'open';")
     assert r.stdout == '1\n', r.stdout
 
