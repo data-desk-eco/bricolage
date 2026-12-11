@@ -201,7 +201,7 @@ static char *logrow(Attempt *a, const char *kind, const char *tool, const char *
     char *seq = q(&rc, sql_log, a->target, a->key, a->attempt, turn, kind, tool, detail, text, a->usage);
     sqlite3_free(a->usage);
     a->usage = NULL;
-    a->done |= rc == SQLITE_BUSY || (strcmp(kind, "call") && strcmp(kind, "receipt") && strcmp(kind, "reply"));
+    a->done |= rc == SQLITE_BUSY || (strcmp(kind, "call") && strcmp(kind, "receipt") && strcmp(kind, "reply") && strcmp(kind, "warm"));
     return seq;
 }
 
@@ -690,6 +690,15 @@ static char *attempt(const char *target, const char *brief, const char *key, con
         char *quoted = q(NULL, sql_quote, a.first);
         char *messages = q(NULL, sql_message, prior, "user", quoted);
         sqlite3_free(quoted);
+        if (atoi(env("BRIC_WARM", "0")) && strcmp(prior, "[]")) {
+            char *err = NULL, *body = q(NULL, sql_warm, env("BRIC_MODEL", ""), system, a.tools, prior);
+            char *reply = infer(body, a.attempt, &err);
+            if (reply) a.usage = q(NULL, sql_usage, reply);
+            sqlite3_free(logrow(&a, "warm", NULL, err, NULL));
+            sqlite3_free(body);
+            sqlite3_free(reply);
+            sqlite3_free(err);
+        }
         a.turns = atoi(env("BRIC_TURNS", "40"));
         for (a.turn = 1; a.turn <= a.turns && !a.done; a.turn++) turn(&a, system, &messages);
         if (!a.done && !settled(&a)) sqlite3_free(logrow(&a, "error", NULL, "turn cap", NULL));

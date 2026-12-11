@@ -265,5 +265,8 @@ static const char sql_status[] =
     " || coalesce(group_concat(printf(?1, target, ?2, target, source), ' union all '), 'select 1, 1, 1 where 0')"
     " from bric_job";
 
+static const char sql_warm[] =
+    "select json_object('model', ?1, 'max_tokens', 1, 'system', ?2, 'tools', json(?3), 'messages', json(?4))";
+
 static const char sql_usage[] =
     "select json_object('input', ?1 ->> '$.usage.input_tokens', 'output', ?1 ->> '$.usage.output_tokens', 'cache_read', ?1 ->> '$.usage.cache_read_input_tokens')";

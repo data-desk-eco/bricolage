@@ -36,7 +36,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers['content-length'])))
         H.calls.append(req)
-        key = first(req)
+        warm = req['max_tokens'] == 1
+        key = 'never' if warm else first(req)
         paused = key == 'bolt' and req['messages'][-1]['role'] == 'assistant'
         turn = sum(m['role'] == 'assistant' for m in req['messages'])
         turn -= key == 'bolt' and turn > 0
@@ -96,7 +97,7 @@ class H(BaseHTTPRequestHandler):
         time.sleep(0.2)
         # deepseek stops a turn of only server searches with tool_use
         stop = 'tool_use' if content[0]['type'].endswith('tool_use') else 'end_turn'
-        body = json.dumps({'content': content, 'stop_reason': stop, 'usage': {'input_tokens': 10, 'output_tokens': 5, 'cache_read_input_tokens': 1}}).encode()
+        body = json.dumps({'content': content, 'stop_reason': stop, 'usage': {'input_tokens': 7 if warm else 10, 'output_tokens': 5, 'cache_read_input_tokens': 1}}).encode()
         self.send_response(200)
         self.send_header('content-type', 'application/json')
         self.send_header('content-length', str(len(body)))
@@ -195,7 +196,7 @@ def main():
     assert r.stdout == '11|server_tool_use|tool_use|c1\n', r.stdout
     assert not [d for d in os.listdir(os.environ.get('TMPDIR', '/tmp')) if d.startswith('bric.')]
 
-    os.environ['BRIC_WORKERS'] = '1'
+    os.environ.update(BRIC_WORKERS='1', BRIC_WARM='1')
     r = sqlite(".load ./ext/bric",
                "insert into bric_job (source, target, brief, model, params, skills, context) values ('company', 'results', 'Resolve each operator to its parent.', 'cheap', '{\"thinking\": {\"type\": \"disabled\"}}', 'test/skills/*', 'select json_array(''near '' || ?1, ''far'')');",
                "begin; insert into company (key) values ('undo'); rollback;",
@@ -220,6 +221,10 @@ def main():
     r = sqlite("select messages ->> '$[0].content', messages ->> '$[1].content', messages ->> '$[2].content' from bric_transcript where key = 'dyn';")
     assert r.stdout == 'near dyn|far|{"key":"dyn","parent":null,"source":null}\n', r.stdout
     assert {tuple(m['content'] for m in c['messages'][:2]) for c in H.calls if first(c) == 'dyn'} == {('near dyn', 'far')}
+    assert [len(c['messages']) for c in H.calls if c['max_tokens'] == 1] == [2, 2], H.calls
+    r = sqlite("select group_concat(usage ->> 'input') from bric_log where kind = 'warm';")
+    assert r.stdout == '7,7\n', r.stdout
+    del os.environ['BRIC_WARM']
     r = sqlite("select detail ->> 'system' like '%skills are what has already been worked out%- echo: says hello (`cat %/echo/SKILL.md`)' from bric_log where key = 'dyn' and kind = 'open';")
     assert r.stdout == '1\n', r.stdout
 
