@@ -653,7 +653,8 @@ static char *attempt(const char *target, const char *brief, const char *key, con
     char *closed = q(NULL, a.row, a.key), *source = q(NULL, sql_source, a.target);
     char *row = source ? q(NULL, sql_row, source) : NULL, *given = row ? q(NULL, row, a.key) : NULL;
     a.first = q(NULL, sql_first, a.key, given);
-    char *context = q(NULL, sql_context, a.target), *texts = context ? q(NULL, context, a.key) : NULL;
+    int bad = 0;
+    char *context = q(NULL, sql_context, a.target), *texts = context ? q(&bad, context, a.key) : NULL;
     char *prior = q(NULL, sql_prior, texts);
     sqlite3_free(context);
     sqlite3_free(texts);
@@ -685,6 +686,7 @@ static char *attempt(const char *target, const char *brief, const char *key, con
         rc = !atoi(opened ? opened : "0");
         sqlite3_free(opened);
     }
+    if (!rc && bad) sqlite3_free(logrow(&a, "error", NULL, sqlite3_errmsg(L), NULL));
     if (!rc) rc = a.done || settled(&a);
     if (!rc) {
         char *quoted = q(NULL, sql_quote, a.first);
