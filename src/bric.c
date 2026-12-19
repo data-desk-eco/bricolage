@@ -28,7 +28,7 @@ SQLITE_EXTENSION_INIT1
 #include <sys/time.h>
 #include <limits.h>
 #include "sql.h"
-#if defined(__APPLE__) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000 || defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 41)
+#if defined(__APPLE__) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
 #define addchdir posix_spawn_file_actions_addchdir
 #else
 #define addchdir posix_spawn_file_actions_addchdir_np
