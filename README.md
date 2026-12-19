@@ -129,6 +129,12 @@ as `./skills/{archive,web}`. Skill scripts become shell commands; the web
 skill provides `search QUERY` and `page URL`, which read through Exa's API,
 and `page` keeps each page in `bric_fetch`.
 
+A job with `bric_job.mode` set to `'one'` gets no shell or skills. The model
+must call one `insert` tool with the result rows, and a failed constraint
+returns to it as an error to correct. Use it for tasks that need only the
+source row, such as classification or extraction. See
+[Mode `one`](docs/api.md#mode-one).
+
 ## Sandbox
 
 Shell calls run in a temporary directory containing the job's skills and a

@@ -189,7 +189,7 @@ static char *infer(const char *body, const char *session, char **err)
 
 typedef struct {
     const char *target, *brief, *key, *shell;
-    char *first, *attempt, *usage, *row, *tools, *dir, **envp;
+    char *first, *attempt, *usage, *row, *tools, *dir, **envp, *insert, *params;
     int turn, turns, done, prodded;
 } Attempt;
 
@@ -405,7 +405,7 @@ static char *shell(Attempt *a, const char *script, char **images)
 
 static void tools(Attempt *a)
 {
-    char *sh = q(NULL, sql_sh_tool, a->target);
+    char *sh = q(NULL, a->insert ? sql_insert_tool : sql_sh_tool, a->target);
     a->tools = q(NULL, sql_push, "[]", sh);
     sqlite3_free(sh);
 }
@@ -421,7 +421,7 @@ static int settled(Attempt *a)
 static void turn(Attempt *a, const char *system, char **messages)
 {
     char *err = NULL;
-    char *body = q(NULL, sql_request, env("BRIC_MODEL", ""), system, a->tools, *messages, env("BRIC_PARAMS", "{}"));
+    char *body = q(NULL, sql_request, env("BRIC_MODEL", ""), system, a->tools, *messages, a->params);
     char *reply = infer(body, a->attempt, &err);
     sqlite3_free(body);
     if (!reply) {
@@ -441,15 +441,21 @@ static void turn(Attempt *a, const char *system, char **messages)
     int n = atoi(count);
     sqlite3_free(count);
     char *results = sqlite3_mprintf("[]");
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n && !a->done; i++) {
         char index[16];
         snprintf(index, sizeof index, "$[%d]", i);
         char *name = q(NULL, sql_field, calls, index, "name");
         char *input = q(NULL, sql_field, calls, index, "input");
         char *id = q(NULL, sql_field, calls, index, "id");
         char *shown, *images = NULL;
+        int rc = 0;
         sqlite3_free(logrow(a, "call", name, input, NULL));
-        if (name && !strcmp(name, "sh")) {
+        if (a->insert && name && !strcmp(name, "insert")) {
+            q(&rc, a->insert, a->key, input);
+            shown = rc ? sqlite3_mprintf("error: %s", sqlite3_errmsg(L)) : q(NULL, "select changes() || ' rows inserted'");
+            sqlite3_free(logrow(a, "receipt", name, shown, NULL));
+            if (!rc) settled(a);
+        } else if (!a->insert && name && !strcmp(name, "sh")) {
             char *script = q(NULL, sql_field, input, "$", "command");
             char *text = script ? shell(a, script, &images)
                 : sqlite3_mprintf("error: sh takes {\"command\": \"...\"}, and this call carried %s", input);
@@ -460,7 +466,7 @@ static void turn(Attempt *a, const char *system, char **messages)
             shown = sqlite3_mprintf("unknown tool %s", name);
             sqlite3_free(logrow(a, "receipt", name, shown, NULL));
         }
-        char *result = q(NULL, sql_result, id, shown);
+        char *result = q(NULL, sql_result, id, shown, rc ? "1" : NULL);
         char *more = q(NULL, sql_push, results, result);
         sqlite3_free(result);
         sqlite3_free(results);
@@ -506,6 +512,7 @@ static void schema(void)
     sqlite3_exec(L, "alter table bric_job add column params text", NULL, NULL, NULL);
     sqlite3_exec(L, "alter table bric_job add column skills text", NULL, NULL, NULL);
     sqlite3_exec(L, "alter table bric_job add column context text", NULL, NULL, NULL);
+    sqlite3_exec(L, "alter table bric_job add column mode text", NULL, NULL, NULL);
     char *status = q(NULL, sql_status, STATE, env("BRIC_ATTEMPTS", "3"));
     sqlite3_exec(L, status, NULL, NULL, NULL);
     sqlite3_free(status);
@@ -671,6 +678,9 @@ static char *attempt(const char *target, const char *brief, const char *key, con
     char *ddl = q(NULL, sql_ddl, a.target);
     if (!ddl) return NULL;
     a.row = q(NULL, sql_row, a.target);
+    a.insert = q(NULL, sql_insert, a.target);
+    a.params = q(NULL, sql_params, env("BRIC_PARAMS", "{}"), a.insert);
+    if (a.insert) a.shell = NULL;
     tools(&a);
     q(NULL, sql_dead, a.target, a.key, "error", "dead: pid %s gone", NULL);
     a.attempt = q(NULL, sql_attempt, a.target, a.key);
@@ -686,26 +696,26 @@ static char *attempt(const char *target, const char *brief, const char *key, con
     sqlite3_free(source);
     sqlite3_free(row);
     sqlite3_free(given);
-    a.dir = sqlite3_mprintf("%s/bric.%d.XXXXXX", env("TMPDIR", "/tmp"), getpid());
-    if (!mkdtemp(a.dir)) {
+    a.dir = a.insert ? NULL : sqlite3_mprintf("%s/bric.%d.XXXXXX", env("TMPDIR", "/tmp"), getpid());
+    if (a.dir && !mkdtemp(a.dir)) {
         char *err = sqlite3_mprintf("%s: %s", a.dir, strerror(errno));
         sqlite3_free(logrow(&a, "error", NULL, err, NULL));
         sqlite3_free(err);
         sqlite3_free(a.dir);
         a.dir = NULL;
-    } else {
+    } else if (a.dir) {
         scratch(a.dir);
         a.envp = childenv(a.dir);
     }
-    char *index = skills(a.dir ? a.dir : "");
+    char *index = a.dir ? skills(a.dir) : sqlite3_mprintf("");
     char *system = sqlite3_mprintf("%s\n\n%s%s", a.brief, ddl, index);
     sqlite3_free(index);
     int rc = 1;
     char self[16];
     snprintf(self, sizeof self, "%d", getpid());
-    if (a.dir && !closed) {
+    if ((a.dir || a.insert) && !closed) {
         q(NULL, "begin immediate");
-        q(NULL, sql_open, a.target, a.key, a.attempt, system, env("BRIC_WORKERS", "4"), self, a.tools, a.shell, env("BRIC_MODEL", ""), env("BRIC_PARAMS", "{}"), a.first, prior);
+        q(NULL, sql_open, a.target, a.key, a.attempt, system, env("BRIC_WORKERS", "4"), self, a.tools, a.shell, env("BRIC_MODEL", ""), a.params, a.first, prior);
         char *opened = q(NULL, "select changes()");
         q(NULL, "commit");
         rc = !atoi(opened ? opened : "0");
@@ -740,6 +750,8 @@ static char *attempt(const char *target, const char *brief, const char *key, con
     sqlite3_free(a.attempt);
     sqlite3_free(a.row);
     sqlite3_free(a.tools);
+    sqlite3_free(a.insert);
+    sqlite3_free(a.params);
     sqlite3_free(ddl);
     if (a.envp) {
         int n = 0;

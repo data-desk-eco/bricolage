@@ -14,7 +14,8 @@ The target must have a `key` column. If a registered job's source has other
 columns, the first message contains that source row as JSON; otherwise it
 contains just the key.
 
-The attempt ends when the model finishes a turn without a tool call:
+The attempt ends when the model finishes a turn without a tool call, or,
+in [mode `one`](#mode-one), when an `insert` call adds rows:
 
 | Return value | Meaning |
 | --- | --- |
@@ -83,6 +84,7 @@ and invalid UTF-8 bytes. Applied to shell output before storage.
 | `model` | Model name; defaults to `BRIC_MODEL`. |
 | `params` | Request parameters as JSON; defaults to `BRIC_PARAMS`. |
 | `skills` | Pattern matching skill directories, such as `./skills/{archive,web}`. |
+| `mode` | `'one'` for one insert tool; `NULL` or `'agent'` for the shell. |
 
 Register a job after creating its source and result tables:
 
@@ -125,6 +127,30 @@ results:
 ```sql
 select job, key, state from bric_status where state <> 'done';
 ```
+
+### Mode `one`
+
+A job with `mode = 'one'` has no shell, scratch directory or skills. The
+model gets one tool, `insert`, and the request sets `tool_choice` to it.
+The tool takes `{"rows": [...]}`. Each row is an object with the target's
+columns except `key`; the tool's input schema lists them, with a JSON type
+from each column's declared type, and requires the `not null` columns that
+have no default.
+
+The worker inserts all the rows of a call with the job's key, in one
+statement. If a constraint or trigger fails, no row of that call is kept,
+and the error returns to the model as a tool result with `is_error`. The
+attempt closes after the first call that inserts a row. Other behavior,
+such as images, logs, attempts, retries, `context`, `model` and
+`BRIC_TURNS`, is the same as in the agent mode.
+
+```sql
+insert or replace into bric_job (source, target, brief, mode)
+values ('company', 'company_sector', 'Give the sector of each company.', 'one');
+```
+
+Anthropic models do not accept a forced `tool_choice` with extended
+thinking. Do not enable thinking in `params` for this mode.
 
 ### Request parameters and skills
 

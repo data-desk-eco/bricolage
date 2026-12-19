@@ -58,6 +58,18 @@ class H(BaseHTTPRequestHandler):
                     return
             time.sleep(0.3)
             content = [{'type': 'text', 'text': 'no idea'}] if key == 'never' or turn else [insert('q1', 'found', key=key)]
+        elif req['system'].startswith('one:'):
+            assert req['tool_choice'] == {'type': 'tool', 'name': 'insert'} and [t['name'] for t in req['tools']] == ['insert'], req
+            assert 'skills' not in req['system'] and req['messages'][0]['content'][1]['type'] == 'image', req
+            row = req['tools'][0]['input_schema']['properties']['rows']['items']
+            assert row == {'type': 'object', 'properties': {'label': {'type': 'string'}, 'n': {'type': 'integer'}, 'note': {}}, 'required': ['label']}, row
+            if turn == 0:
+                rows = [{'label': 'big', 'n': 1}, {'label': 'huge', 'n': 2}]
+            else:
+                e = req['messages'][-1]['content'][0]
+                assert e['is_error'] and 'CHECK constraint failed' in e['content'], e
+                rows = [{'label': 'big', 'n': 1}, {'label': 'small', 'n': 2, 'key': 'x'}]
+            content = [{'type': 'tool_use', 'id': 'o%d' % turn, 'name': 'insert', 'input': {'rows': rows}}]
         elif req['system'].startswith('bare shell'):
             if turn == 0:
                 content = [sh('b1', 'echo "X=$X|S=$SECRET_TEST|P=$PASS_ME"')]
@@ -139,7 +151,7 @@ def main():
     os.environ['PATH'] = os.path.abspath('test/out.bin') + ':' + os.environ['PATH']
     os.environ.update(SECRET_TEST='leak', PASS_ME='ok', BRIC_PASS=' PASS_ME  OTHER ')
     os.environ.update(SQLITE=SQLITE, BRIC_SQLITE=SQLITE, BRIC_URL=base + '/v1/messages', BRIC_MODEL='fake', BRIC_KEY='secret', BRIC_TIMEOUT='2')
-    for f in [d + x for d in ('test/out.db', 'test/out2.db') for x in ('', '-wal', '-shm')]:
+    for f in [d + x for d in ('test/out.db', 'test/out2.db', 'test/out3.db') for x in ('', '-wal', '-shm')]:
         if os.path.exists(f):
             os.remove(f)
     r = sqlite('create table company (key text primary key, parent text, source integer);',
@@ -313,6 +325,22 @@ def main():
     r = sqlite("select group_concat(attempt || kind) from (select * from bric_log where key like 'slow%' and kind in ('open', 'close', 'error', 'stop') order by key, seq);", db=db)
     assert r.stdout == ','.join(['1open,1stop,2open,2stop,3open,3close'] * 2) + '\n', r.stdout
     other.close()
+
+    # mode one: an older bric_job gains the column, and the model inserts its
+    # rows with the insert tool alone, retried on a failed check
+    db = 'test/out3.db'
+    r = sqlite('create table bric_job (source text primary key, target text not null, brief text not null, shell text, model text, params text, skills text, context text);',
+               'create table thing (key text primary key, shot blob);',
+               "create table tag (key text not null, label text not null check (label in ('big', 'small')), n integer, note, primary key (key, label));",
+               "insert into thing values ('t', x'%s');" % PNG.hex(), db=db)
+    r = sqlite(load, "insert into bric_job values ('thing', 'tag', 'one: tag each thing.', null, 'cheap', null, 'test/skills/*', null, 'one');", db=db)
+    assert not r.returncode, r.stderr
+    r = subprocess.run([SQLITE, db, '-cmd', load, 'select bric_process(1)'], capture_output=True, text=True)
+    assert not r.returncode and r.stdout == '1\n', (r.stdout, r.stderr)
+    r = sqlite("select group_concat(key || label || n) from tag;",
+               "select group_concat(kind || ifnull(tool, '')) from bric_log where kind <> 'reply';",
+               "select detail ->> 'shell', detail ->> 'model', detail -> 'params' ->> '$.tool_choice.name' from bric_log where kind = 'open';", db=db)
+    assert r.stdout == 'tbig1,tsmall2\nopen,callinsert,receiptinsert,callinsert,receiptinsert,close\n|cheap|insert\n', r.stdout
     assert not [d for d in os.listdir(os.environ.get('TMPDIR', '/tmp')) if d.startswith('bric.')]
 
     print('ok')

@@ -145,8 +145,30 @@ static const char sql_receipt_shown[] =
 static const char sql_request[] =
     "select json_patch(json_object('model', ?1, 'max_tokens', 8192, 'system', ?2, 'tools', json(?3), 'messages', json(?4)), ?5)";
 
+/* a job in mode one has the insert tool alone, and must call it */
+static const char sql_params[] =
+    "select json_patch(?1, iif(?2 is null, '{}', '{\"tool_choice\": {\"type\": \"tool\", \"name\": \"insert\"}}'))";
+
+static const char sql_insert[] =
+    "select printf('insert into \"%w\" (\"key\"%s) select ?1%s from json_each(?2, ''$.rows'')', ?1,"
+    " group_concat(printf(', \"%w\"', name), ''), group_concat(printf(', value ->> %Q', name), ''))"
+    " from pragma_table_info(?1) where name <> 'key' and (select mode from bric_job where target = ?1) = 'one' having count(*)";
+
+static const char sql_insert_tool[] =
+    "select json_object('name', 'insert',"
+    " 'description', 'insert your rows into ' || ?1 || ', the table in the system prompt, each with its columns but key, which is yours. '"
+    " || 'a constraint or trigger failure is the result, and no row of that call is kept, so correct the rows and call again',"
+    " 'input_schema', json_object('type', 'object', 'required', json_array('rows'), 'properties', json_object('rows', json_object('type', 'array', 'items',"
+    " json_object('type', 'object', 'properties', json_group_object(name, json(iif(t is null, '{}', json_object('type', t)))),"
+    " 'required', json_group_array(name) filter (where \"notnull\" and dflt_value is null))))))"
+    " from (select *, case when type like '%int%' then 'integer'"
+    " when type like '%char%' or type like '%clob%' or type like '%text%' then 'string'"
+    " when type like '%real%' or type like '%floa%' or type like '%doub%' then 'number' end as t"
+    " from pragma_table_info(?1) where name <> 'key')";
+
 static const char sql_result[] =
-    "select json_object('type', 'tool_result', 'tool_use_id', ?1, 'content', iif(json_valid(?2), json(?2), ?2))";
+    "select json_patch(json_object('type', 'tool_result', 'tool_use_id', ?1, 'content', iif(json_valid(?2), json(?2), ?2)),"
+    " iif(?3, '{\"is_error\": true}', '{}'))";
 
 static const char sql_row[] =
     "select printf('select nullif(json_group_array(json_object(%s)), ''[]'') from \"%w\" where \"key\" = ?1',"
@@ -166,7 +188,8 @@ static const char sql_schema[] =
     " model  text,"
     " params text,"
     " skills text,"
-    " context text"
+    " context text,"
+    " mode text"
     ");"
     " "
     " create table if not exists bric_log ("
