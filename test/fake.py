@@ -58,7 +58,7 @@ class H(BaseHTTPRequestHandler):
                     return
             time.sleep(0.3)
             content = [{'type': 'text', 'text': 'no idea'}] if key == 'never' or turn else [insert('q1', 'found', key=key)]
-        elif req['system'].startswith('one:'):
+        elif req['system'].startswith('one:') and not warm:
             assert req['tool_choice'] == {'type': 'tool', 'name': 'insert'} and [t['name'] for t in req['tools']] == ['insert'], req
             assert 'skills' not in req['system'] and req['messages'][0]['content'][1]['type'] == 'image', req
             row = req['tools'][0]['input_schema']['properties']['rows']['items']
@@ -337,6 +337,10 @@ def main():
     assert not r.returncode, r.stderr
     r = subprocess.run([SQLITE, db, '-cmd', load, 'select bric_process(1)'], capture_output=True, text=True)
     assert not r.returncode and r.stdout == '1\n', (r.stdout, r.stderr)
+    one = next(c for c in H.calls if c['system'].startswith('one:'))
+    r = subprocess.run([SQLITE, db, '-cmd', load, "select bric_warm('tag', '[]') ->> 'input'"], capture_output=True, text=True)
+    assert r.stdout == '7\n', (r.stdout, r.stderr)
+    assert all(H.calls[-1][k] == one[k] for k in ('system', 'tools', 'tool_choice', 'model')), H.calls[-1]
     r = sqlite("select group_concat(key || label || n) from tag;",
                "select group_concat(kind || ifnull(tool, '')) from bric_log where kind <> 'reply';",
                "select detail ->> 'shell', detail ->> 'model', detail -> 'params' ->> '$.tool_choice.name' from bric_log where kind = 'open';", db=db)
